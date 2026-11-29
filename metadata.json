@@ -1,0 +1,6 @@
+{
+  "name": "Kalada Dev",
+  "description": "Plain-language Android app builder that generates Kotlin & Flutter projects, pushes to GitHub, builds APKs via GitHub Actions, and previews before release.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

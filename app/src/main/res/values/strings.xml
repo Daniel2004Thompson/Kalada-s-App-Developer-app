@@ -1,0 +1,11 @@
+<resources>
+    <string name="app_name">Kalada Dev</string>
+    <string name="brand_full_title">Kalada App Developer</string>
+    <string name="brand_tagline">Describe an app. Ship a real APK.</string>
+    <string name="github_deep_link_scheme">kaladaappdeveloper</string>
+    <string name="github_deep_link_host">github-connected</string>
+    <string name="web_preview_note">Note: Android-only features such as runtime permissions and some native plugins may not work in Web preview.</string>
+    <string name="screenshots_static_label">Static Images · Generated via CI test runner (no emulator)</string>
+    <string name="public_repo_warning">Public repositories expose your generated source code. Never put API keys or secrets in generated code.</string>
+    <string name="apk_download_notice">APKs are downloaded via Android DownloadManager for manual installation to comply with Google Play security policies.</string>
+</resources>
