@@ -9,7 +9,10 @@ import com.example.data.model.SupabaseSignUpRequest
 import com.example.data.model.SupabaseUpdateUserRequest
 import com.example.data.model.SupabaseUserDto
 import com.example.data.model.SupabaseVerifyOtpRequest
+import okhttp3.ResponseBody
+import retrofit2.Response
 import retrofit2.http.Body
+import retrofit2.http.GET
 import retrofit2.http.POST
 import retrofit2.http.PUT
 import retrofit2.http.Query
@@ -25,20 +28,23 @@ interface SupabaseAuthApi {
     ): SupabaseAuthResponse
 
     @POST("otp")
-    suspend fun sendOtp(@Body request: SupabaseOtpRequest): Map<String, Any?>
+    suspend fun sendOtp(@Body request: SupabaseOtpRequest): Response<ResponseBody>
 
     @POST("recover")
-    suspend fun recoverPassword(@Body request: SupabaseRecoverRequest): Map<String, Any?>
+    suspend fun recoverPassword(@Body request: SupabaseRecoverRequest): Response<ResponseBody>
 
     @POST("resend")
-    suspend fun resendOtp(@Body request: SupabaseResendRequest): Map<String, Any?>
+    suspend fun resendOtp(@Body request: SupabaseResendRequest): Response<ResponseBody>
 
     @POST("verify")
     suspend fun verifyOtp(@Body request: SupabaseVerifyOtpRequest): SupabaseAuthResponse
+
+    @GET("user")
+    suspend fun getUser(): SupabaseUserDto
 
     @PUT("user")
     suspend fun updateUser(@Body request: SupabaseUpdateUserRequest): SupabaseUserDto
 
     @POST("logout")
-    suspend fun logout()
+    suspend fun logout(): Response<ResponseBody>
 }

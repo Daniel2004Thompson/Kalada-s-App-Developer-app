@@ -539,20 +539,54 @@ class KaladaViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun handleGitHubDeepLink(uri: Uri) {
-        if (uri.scheme == "kaladaappdeveloper" && uri.host == "github-connected") {
-            val code = uri.getQueryParameter("code")
-            val username = uri.getQueryParameter("username")
+        if (uri.scheme == "kaladaappdeveloper") {
+            val fragmentParams = parseUrlEncodedParams(uri.fragment)
+            val errorMsg = uri.getQueryParameter("error_description")
+                ?: fragmentParams["error_description"]
+                ?: uri.getQueryParameter("error")
+                ?: fragmentParams["error"]
+            if (!errorMsg.isNullOrBlank()) {
+                viewModelScope.launch {
+                    _events.emit(UiEvent.ShowMessage("GitHub auth error: $errorMsg"))
+                }
+                return
+            }
+
+            val code = uri.getQueryParameter("code") ?: fragmentParams["code"]
+            val username = uri.getQueryParameter("username") ?: fragmentParams["username"]
+            val accessToken = uri.getQueryParameter("access_token") ?: fragmentParams["access_token"]
+            val refreshToken = uri.getQueryParameter("refresh_token") ?: fragmentParams["refresh_token"]
+            val providerToken = uri.getQueryParameter("provider_token") ?: fragmentParams["provider_token"]
+
             viewModelScope.launch {
-                repository.completeGitHubCallback(code = code, username = username)
-                    .onSuccess { conn ->
-                        _githubConnection.value = conn
-                        _events.emit(UiEvent.ShowMessage("GitHub connected as @${conn.username ?: "builder"}"))
+                repository.completeGitHubCallback(
+                    code = code,
+                    username = username,
+                    accessToken = accessToken,
+                    refreshToken = refreshToken,
+                    providerToken = providerToken
+                ).onSuccess { conn ->
+                    _githubConnection.value = conn
+                    if (!accessToken.isNullOrBlank()) {
+                        refreshSessionData()
                     }
-                    .onFailure { err ->
-                        _events.emit(UiEvent.ShowMessage(err.message ?: "GitHub connection failed"))
-                    }
+                    _events.emit(UiEvent.ShowMessage("GitHub connected as @${conn.username ?: "builder"}"))
+                }.onFailure { err ->
+                    _events.emit(UiEvent.ShowMessage(err.message ?: "GitHub connection failed"))
+                }
             }
         }
+    }
+
+    private fun parseUrlEncodedParams(raw: String?): Map<String, String> {
+        if (raw.isNullOrBlank()) return emptyMap()
+        return raw.split("&").mapNotNull { pair ->
+            val idx = pair.indexOf('=')
+            if (idx <= 0) return@mapNotNull null
+            val key = java.net.URLDecoder.decode(pair.substring(0, idx), "UTF-8")
+            val value = java.net.URLDecoder.decode(pair.substring(idx + 1), "UTF-8")
+            key to value
+        }.toMap()
     }
 
     fun disconnectGitHub() {

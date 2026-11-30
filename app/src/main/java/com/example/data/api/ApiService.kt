@@ -32,7 +32,13 @@ interface ApiService {
     suspend fun signOutRemote(): Result<Unit>
 
     suspend fun getGitHubAuthUrl(): Result<String>
-    suspend fun completeGitHubCallback(code: String?, username: String?): Result<GitHubConnection>
+    suspend fun completeGitHubCallback(
+        code: String? = null,
+        username: String? = null,
+        accessToken: String? = null,
+        refreshToken: String? = null,
+        providerToken: String? = null
+    ): Result<GitHubConnection>
     suspend fun disconnectGitHub(): Result<GitHubConnection>
     suspend fun getGitHubStatus(): Result<GitHubConnection>
     suspend fun getProjects(): Result<List<ProjectSummary>>

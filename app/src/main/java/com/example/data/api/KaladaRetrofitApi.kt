@@ -7,42 +7,28 @@ import com.example.data.model.CreateProjectRequest
 import com.example.data.model.CreditsOverview
 import com.example.data.model.EditProjectRequest
 import com.example.data.model.ExportZipResult
-import com.example.data.model.GitHubAuthUrlResponse
-import com.example.data.model.GitHubConnection
 import com.example.data.model.ProjectDetail
 import com.example.data.model.ProjectSummary
-import com.example.data.model.SupabaseConfigResponse
 import com.example.data.model.TriggerBuildRequest
+import okhttp3.ResponseBody
+import retrofit2.Response
 import retrofit2.http.Body
 import retrofit2.http.GET
 import retrofit2.http.POST
 import retrofit2.http.Path
-import retrofit2.http.Query
 
 interface KaladaRetrofitApi {
     @GET("config")
-    suspend fun getProjectConfig(): SupabaseConfigResponse
+    suspend fun getProjectConfigRaw(): Response<ResponseBody>
+
+    @GET(".")
+    suspend fun getRootConfigRaw(): Response<ResponseBody>
 
     @POST("auth/register")
     suspend fun register(@Body request: AuthRequest): AuthResponse
 
     @POST("auth/login")
     suspend fun login(@Body request: AuthRequest): AuthResponse
-
-    @GET("auth/github/url")
-    suspend fun getGitHubAuthUrl(): GitHubAuthUrlResponse
-
-    @GET("auth/github/callback")
-    suspend fun completeGitHubCallback(
-        @Query("code") code: String?,
-        @Query("username") username: String?
-    ): GitHubConnection
-
-    @POST("auth/github/disconnect")
-    suspend fun disconnectGitHub(): GitHubConnection
-
-    @GET("auth/github/status")
-    suspend fun getGitHubStatus(): GitHubConnection
 
     @GET("projects")
     suspend fun getProjects(): List<ProjectSummary>

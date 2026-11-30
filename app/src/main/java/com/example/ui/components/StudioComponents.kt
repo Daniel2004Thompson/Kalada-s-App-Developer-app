@@ -12,11 +12,13 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -179,7 +181,8 @@ fun HeroShowcaseBanner(
     Box(
         modifier = modifier
             .fillMaxWidth()
-            .height(172.dp)
+            .height(IntrinsicSize.Min)
+            .heightIn(min = 176.dp)
             .clip(RoundedCornerShape(20.dp))
             .background(
                 Brush.linearGradient(
@@ -206,13 +209,13 @@ fun HeroShowcaseBanner(
             contentDescription = null,
             contentScale = ContentScale.Crop,
             modifier = Modifier
-                .fillMaxSize()
+                .matchParentSize()
                 .alpha(0.24f)
         )
 
         Box(
             modifier = Modifier
-                .fillMaxSize()
+                .matchParentSize()
                 .background(
                     Brush.horizontalGradient(
                         listOf(
@@ -226,12 +229,12 @@ fun HeroShowcaseBanner(
 
         Row(
             modifier = Modifier
-                .fillMaxSize()
+                .fillMaxWidth()
                 .padding(horizontal = 18.dp, vertical = 16.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
             Column(
-                modifier = Modifier.weight(1.32f),
+                modifier = Modifier.weight(1.35f),
                 verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 Text(
@@ -257,24 +260,24 @@ fun HeroShowcaseBanner(
                         }
                     },
                     style = MaterialTheme.typography.titleLarge.copy(
-                        fontSize = 21.sp,
-                        lineHeight = 25.sp
+                        fontSize = 19.sp,
+                        lineHeight = 23.sp
                     )
                 )
 
                 Text(
                     text = subtitle,
-                    style = MaterialTheme.typography.bodySmall,
+                    style = MaterialTheme.typography.bodySmall.copy(lineHeight = 16.sp),
                     color = Color(0xFFD6E2F0),
-                    maxLines = 2
+                    maxLines = 3
                 )
             }
 
             // Crisp vector-sharp tilted phone + Android, Code & Flutter tiles
             Box(
                 modifier = Modifier
-                    .weight(0.98f)
-                    .fillMaxSize(),
+                    .weight(0.95f)
+                    .heightIn(min = 144.dp),
                 contentAlignment = Alignment.Center
             ) {
                 // Tilted phone screen with syntax lines

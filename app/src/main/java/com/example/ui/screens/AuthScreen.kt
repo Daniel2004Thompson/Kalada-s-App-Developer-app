@@ -158,10 +158,10 @@ fun AuthScreen(
             ) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
                     modifier = Modifier.weight(1f)
                 ) {
-                    KaladaLogoMark(size = 52.dp)
+                    KaladaLogoMark(size = 44.dp)
                     Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                         Text(
                             text = buildAnnotatedString {
@@ -182,7 +182,7 @@ fun AuthScreen(
                                     append("Developer")
                                 }
                             },
-                            style = MaterialTheme.typography.titleLarge.copy(fontSize = 20.sp),
+                            style = MaterialTheme.typography.titleLarge.copy(fontSize = 17.sp),
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
                         )
@@ -196,12 +196,12 @@ fun AuthScreen(
 
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
-                    // Bell icon with red indicator dot (matching picture)
+                    // Bell icon with status indicator dot
                     Box(
                         modifier = Modifier
-                            .size(40.dp)
+                            .size(38.dp)
                             .clip(CircleShape)
                             .clickable { showBaseUrlDialog = true }
                             .testTag("backend_url_banner"),
@@ -211,25 +211,25 @@ fun AuthScreen(
                             imageVector = Icons.Outlined.Notifications,
                             contentDescription = "Backend environment status",
                             tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.size(23.dp)
+                            modifier = Modifier.size(22.dp)
                         )
                         Box(
                             modifier = Modifier
                                 .align(Alignment.TopEnd)
-                                .padding(top = 8.dp, end = 8.dp)
+                                .padding(top = 7.dp, end = 7.dp)
                                 .size(8.dp)
                                 .clip(CircleShape)
                                 .background(if (settings.baseUrl.isBlank()) AmberBuild else EmeraldForge)
                         )
                     }
 
-                    // Circular Hamburger Menu button (matching picture)
+                    // Circular Hamburger Menu button
                     Surface(
                         onClick = { showBaseUrlDialog = true },
                         shape = CircleShape,
                         color = MaterialTheme.colorScheme.surfaceContainerLow,
                         border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-                        modifier = Modifier.size(42.dp)
+                        modifier = Modifier.size(40.dp)
                     ) {
                         Box(contentAlignment = Alignment.Center) {
                             Icon(

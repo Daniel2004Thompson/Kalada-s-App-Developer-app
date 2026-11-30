@@ -55,7 +55,36 @@ class ApiRepository(private val preferences: StudioPreferences) : ApiService {
             supabaseUrl = sbUrl,
             tokenProvider = { cachedSnapshot.authToken },
             anonKeyProvider = { cachedSnapshot.effectiveAnonKey },
-            publicKeyProvider = { cachedSnapshot.effectivePublicKey }
+            publicKeyProvider = { cachedSnapshot.effectivePublicKey },
+            githubTokenProvider = { cachedSnapshot.githubToken },
+            githubUsernameProvider = { cachedSnapshot.githubUsername },
+            pkceVerifierProvider = { cachedSnapshot.pendingPkceVerifier },
+            onSavePkceVerifier = { verifier ->
+                preferences.savePendingPkceVerifier(verifier)
+                refreshSnapshot()
+            },
+            onGitHubConnectionDiscovered = { username, token ->
+                preferences.saveGitHubConnection(username = username, token = token)
+                refreshSnapshot()
+            },
+            onConfigDiscovered = { discoveredUrl, anonKey, publicKey ->
+                preferences.saveSupabaseKeys(
+                    supabaseUrl = discoveredUrl,
+                    anonKey = anonKey,
+                    publicKey = publicKey
+                )
+                refreshSnapshot()
+            },
+            onOAuthSessionDiscovered = { accessToken, refreshToken, email, displayName, githubUsername ->
+                preferences.saveSession(
+                    token = accessToken,
+                    refreshToken = refreshToken,
+                    email = email,
+                    displayName = displayName,
+                    githubUsername = githubUsername
+                )
+                refreshSnapshot()
+            }
         )
         cachedRealUrl = url
         cachedSupabaseUrl = sbUrl
@@ -163,9 +192,18 @@ class ApiRepository(private val preferences: StudioPreferences) : ApiService {
 
     override suspend fun completeGitHubCallback(
         code: String?,
-        username: String?
+        username: String?,
+        accessToken: String?,
+        refreshToken: String?,
+        providerToken: String?
     ): Result<GitHubConnection> {
-        val res = activeService().completeGitHubCallback(code, username)
+        val res = activeService().completeGitHubCallback(
+            code = code,
+            username = username,
+            accessToken = accessToken,
+            refreshToken = refreshToken,
+            providerToken = providerToken
+        )
         res.onSuccess { conn ->
             if (conn.connected && !conn.username.isNullOrBlank()) {
                 preferences.saveGitHubUsername(conn.username)
@@ -177,7 +215,8 @@ class ApiRepository(private val preferences: StudioPreferences) : ApiService {
     override suspend fun disconnectGitHub(): Result<GitHubConnection> {
         val res = activeService().disconnectGitHub()
         res.onSuccess {
-            preferences.saveGitHubUsername("")
+            preferences.saveGitHubConnection(username = "", token = null)
+            refreshSnapshot()
         }
         return res
     }
