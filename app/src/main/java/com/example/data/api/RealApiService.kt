@@ -81,7 +81,10 @@ class RealApiService(
     private var cachedAuthRetrofitUrl: String = ""
 
     @Volatile
-    private var cachedAuthApi: SupabaseAuthApi? = null
+    private var cachedPublicAuthApi: SupabaseAuthApi? = null
+
+    @Volatile
+    private var cachedUserAuthApi: SupabaseAuthApi? = null
 
     @Volatile
     private var cachedPkceVerifier: String = ""
@@ -98,6 +101,11 @@ class RealApiService(
     private fun effectiveApiKey(): String =
         effectiveAnonKey().ifBlank { effectivePublicKey() }
 
+    private fun isJwtToken(value: String): Boolean {
+        val trimmed = value.trim()
+        return trimmed.length > 20 && !trimmed.contains(" ") && trimmed.count { it == '.' } == 2
+    }
+
     private val moshi: Moshi = Moshi.Builder()
         .addLast(KotlinJsonAdapterFactory())
         .build()
@@ -107,11 +115,13 @@ class RealApiService(
             .connectTimeout(20, TimeUnit.SECONDS)
             .readTimeout(30, TimeUnit.SECONDS)
             .addInterceptor { chain ->
-                val userToken = tokenProvider()
-                val apiKey = effectiveApiKey()
+                val userToken = tokenProvider().trim()
+                val apiKey = effectiveApiKey().trim()
+                val anonJwt = effectiveAnonKey().trim().takeIf { isJwtToken(it) }
                 val bearer = when {
                     includeUserBearer && userToken.isNotBlank() -> userToken
-                    apiKey.isNotBlank() -> apiKey
+                    anonJwt != null -> anonJwt
+                    isJwtToken(apiKey) -> apiKey
                     else -> ""
                 }
                 val req = chain.request().newBuilder().apply {
@@ -133,7 +143,11 @@ class RealApiService(
             .build()
     }
 
-    private val edgeHttpClient: OkHttpClient by lazy {
+    private val edgePublicHttpClient: OkHttpClient by lazy {
+        buildClient(includeUserBearer = false)
+    }
+
+    private val edgeUserHttpClient: OkHttpClient by lazy {
         buildClient(includeUserBearer = true)
     }
 
@@ -147,27 +161,40 @@ class RealApiService(
     private val edgeApi: KaladaRetrofitApi by lazy {
         Retrofit.Builder()
             .baseUrl(normalizedEdgeUrl)
-            .client(edgeHttpClient)
+            .client(edgeUserHttpClient)
             .addConverterFactory(MoshiConverterFactory.create(moshi))
             .build()
             .create(KaladaRetrofitApi::class.java)
     }
 
-    private fun supabaseAuthApi(): SupabaseAuthApi {
+    private fun ensureAuthApisUpToDate() {
         val authUrl = "${effectiveSupabaseUrl().trimEnd('/')}/auth/v1/"
-        val existing = cachedAuthApi
-        if (existing != null && cachedAuthRetrofitUrl == authUrl) {
-            return existing
+        if (cachedPublicAuthApi != null && cachedUserAuthApi != null && cachedAuthRetrofitUrl == authUrl) {
+            return
         }
-        val created = Retrofit.Builder()
+        cachedPublicAuthApi = Retrofit.Builder()
+            .baseUrl(authUrl)
+            .client(buildClient(includeUserBearer = false))
+            .addConverterFactory(MoshiConverterFactory.create(moshi))
+            .build()
+            .create(SupabaseAuthApi::class.java)
+        cachedUserAuthApi = Retrofit.Builder()
             .baseUrl(authUrl)
             .client(buildClient(includeUserBearer = true))
             .addConverterFactory(MoshiConverterFactory.create(moshi))
             .build()
             .create(SupabaseAuthApi::class.java)
         cachedAuthRetrofitUrl = authUrl
-        cachedAuthApi = created
-        return created
+    }
+
+    private fun supabasePublicAuthApi(): SupabaseAuthApi {
+        ensureAuthApisUpToDate()
+        return cachedPublicAuthApi!!
+    }
+
+    private fun supabaseUserAuthApi(): SupabaseAuthApi {
+        ensureAuthApisUpToDate()
+        return cachedUserAuthApi!!
     }
 
     private suspend inline fun <T> safeCall(crossinline block: suspend () -> T): Result<T> {
@@ -199,19 +226,47 @@ class RealApiService(
         return extractErrorMessage(raw) ?: "$fallback (${response.code()})"
     }
 
+    private fun formatSupabaseError(rawMessage: String?): String? {
+        val msg = rawMessage?.trim()?.takeIf { it.isNotBlank() } ?: return null
+        return when {
+            msg.contains("rate limit", ignoreCase = true) ->
+                "$msg (Supabase built-in mailer limits OTP emails; wait briefly or configure custom SMTP in Supabase Auth)"
+            msg.contains("Error sending", ignoreCase = true) ->
+                "$msg (Check Supabase Auth SMTP settings and Email OTP / Confirm Email templates)"
+            else -> msg
+        }
+    }
+
+    private fun optCleanString(obj: JSONObject?, key: String): String? {
+        if (obj == null || !obj.has(key) || obj.isNull(key)) return null
+        val value = obj.opt(key)?.toString()?.trim().orEmpty()
+        return value.takeIf { it.isNotBlank() && !it.equals("null", ignoreCase = true) }
+    }
+
+    private fun extractSuccessMessage(rawBody: String): String? {
+        if (rawBody.isBlank()) return null
+        return runCatching {
+            val candidates = collectCandidateObjects(JSONObject(rawBody))
+            extractFirstString(candidates, "statusMessage", "status_message", "message", "msg")
+        }.getOrNull()
+    }
+
     private fun extractErrorMessage(raw: String): String? {
         if (raw.isBlank()) return null
         return try {
             val json = JSONObject(raw)
-            val nestedErr = json.optJSONObject("error")?.let { errObj ->
-                errObj.optString("message").ifBlank { errObj.optString("msg") }
+            val errVal = if (json.has("error") && !json.isNull("error")) json.opt("error") else null
+            val nestedErr = (errVal as? JSONObject)?.let { errObj ->
+                optCleanString(errObj, "message") ?: optCleanString(errObj, "msg")
             }
-            val msg = nestedErr.orEmpty()
-                .ifBlank { json.optString("msg") }
-                .ifBlank { json.optString("error_description") }
-                .ifBlank { json.optString("message") }
-                .ifBlank { json.optString("error") }
-            msg.ifBlank { null }
+            val stringErr = (errVal as? String)?.trim()
+                ?.takeIf { it.isNotBlank() && !it.equals("null", ignoreCase = true) && !it.equals("false", ignoreCase = true) }
+            val msg = nestedErr
+                ?: optCleanString(json, "msg")
+                ?: optCleanString(json, "error_description")
+                ?: optCleanString(json, "message")
+                ?: stringErr
+            formatSupabaseError(msg)
         } catch (_: Exception) {
             raw.take(180)
         }
@@ -220,26 +275,30 @@ class RealApiService(
     private fun extractFirstString(objects: List<JSONObject>, vararg keys: String): String? {
         for (obj in objects) {
             for (key in keys) {
-                if (!obj.has(key) || obj.isNull(key)) continue
-                val value = obj.optString(key).trim()
-                if (value.isNotBlank() && value != "null") {
-                    return value
-                }
+                val value = optCleanString(obj, key)
+                if (value != null) return value
             }
         }
         return null
     }
 
-    private fun collectCandidateObjects(root: JSONObject): List<JSONObject> {
-        val list = mutableListOf(root)
-        listOf("data", "config", "supabase", "keys", "env", "project", "session").forEach { nestedKey ->
-            root.optJSONObject(nestedKey)?.let { nested ->
-                list.add(nested)
-                nested.optJSONObject("session")?.let { list.add(it) }
-                nested.optJSONObject("user")?.let { list.add(it) }
+    private fun collectCandidateObjects(root: JSONObject, maxDepth: Int = 4): List<JSONObject> {
+        val result = ArrayList<JSONObject>()
+        val queue = ArrayDeque<Pair<JSONObject, Int>>()
+        queue.add(root to 0)
+        while (queue.isNotEmpty()) {
+            val (obj, depth) = queue.removeFirst()
+            result.add(obj)
+            if (depth >= maxDepth) continue
+            val keys = obj.keys()
+            while (keys.hasNext()) {
+                val k = keys.next()
+                obj.optJSONObject(k)?.let { child ->
+                    queue.add(child to depth + 1)
+                }
             }
         }
-        return list
+        return result
     }
 
     private fun buildEdgeTargetUrl(relativePath: String): String {
@@ -264,7 +323,8 @@ class RealApiService(
     private suspend fun executeEdgeRequest(
         method: String,
         relativePath: String,
-        jsonBody: JSONObject? = null
+        jsonBody: JSONObject? = null,
+        includeUserBearer: Boolean = false
     ): EdgeRawResult = withContext(Dispatchers.IO) {
         val targetUrl = buildEdgeTargetUrl(relativePath)
         val reqBuilder = Request.Builder().url(targetUrl)
@@ -274,7 +334,8 @@ class RealApiService(
         } else {
             reqBuilder.get()
         }
-        edgeHttpClient.newCall(reqBuilder.build()).execute().use { resp ->
+        val client = if (includeUserBearer) edgeUserHttpClient else edgePublicHttpClient
+        client.newCall(reqBuilder.build()).execute().use { resp ->
             val text = resp.body?.string().orEmpty()
             EdgeRawResult(
                 statusCode = resp.code,
@@ -285,74 +346,175 @@ class RealApiService(
         }
     }
 
+    private fun extractBodyErrorIfAny(rawBody: String): String? {
+        if (rawBody.isBlank()) return null
+        return runCatching {
+            val json = JSONObject(rawBody)
+            val errVal = if (json.has("error") && !json.isNull("error")) json.opt("error") else null
+            val hasExplicitError = when (errVal) {
+                is JSONObject -> true
+                is Boolean -> errVal
+                is String -> errVal.isNotBlank() && !errVal.equals("null", ignoreCase = true) && !errVal.equals("false", ignoreCase = true)
+                else -> errVal != null
+            }
+            val failedFlag = (json.has("ok") && !json.optBoolean("ok", true)) ||
+                (json.has("success") && !json.optBoolean("success", true))
+            if (hasExplicitError || failedFlag) extractErrorMessage(rawBody) else null
+        }.getOrNull()
+    }
+
+    private suspend fun cacheConfigIfPresent(rawBody: String) {
+        val parsed = runCatching { parseConfigJson(rawBody) }.getOrNull() ?: return
+        val pub = parsed.publicKey ?: parsed.publishableKey
+        if (!parsed.supabaseUrl.isNullOrBlank()) {
+            discoveredSupabaseUrl = parsed.supabaseUrl.trimEnd('/')
+        }
+        if (!parsed.anonKey.isNullOrBlank()) {
+            discoveredAnonKey = parsed.anonKey
+        }
+        if (!pub.isNullOrBlank()) {
+            discoveredPublicKey = pub
+        }
+        if (!parsed.anonKey.isNullOrBlank() || !pub.isNullOrBlank() || !parsed.supabaseUrl.isNullOrBlank()) {
+            onConfigDiscovered(parsed.supabaseUrl, parsed.anonKey, pub)
+        }
+    }
+
+    private fun isUnhandledEdgeSuccess(rawBody: String, requireAuthResult: Boolean): Boolean {
+        if (rawBody.isBlank()) return false
+        val root = runCatching { JSONObject(rawBody) }.getOrNull() ?: return true
+        if (root.length() == 0) return false
+        val candidates = collectCandidateObjects(root)
+
+        val hasConfigKeys = candidates.any { obj ->
+            optCleanString(obj, "supabase_url") != null ||
+                optCleanString(obj, "supabaseUrl") != null ||
+                optCleanString(obj, "anon_key") != null ||
+                optCleanString(obj, "anonKey") != null ||
+                optCleanString(obj, "public_key") != null ||
+                optCleanString(obj, "publicKey") != null ||
+                optCleanString(obj, "publishable_key") != null ||
+                optCleanString(obj, "publishableKey") != null
+        }
+
+        val hasAuthSessionOrToken = candidates.any { obj ->
+            optCleanString(obj, "token") != null ||
+                optCleanString(obj, "access_token") != null ||
+                optCleanString(obj, "accessToken") != null ||
+                optCleanString(obj, "jwt") != null ||
+                obj.optJSONObject("user") != null ||
+                obj.optJSONObject("session") != null ||
+                optCleanString(obj, "id") != null ||
+                obj.optBoolean("requiresOtpVerification", false) ||
+                obj.optBoolean("requires_otp_verification", false) ||
+                obj.optBoolean("requires_otp", false) ||
+                obj.optBoolean("emailConfirmationRequired", false)
+        }
+        val hasSupabaseJsSdkResult = !hasConfigKeys && (
+            candidates.any { obj ->
+                (obj.has("user") && obj.has("session")) ||
+                    optCleanString(obj, "messageId") != null ||
+                    optCleanString(obj, "message_id") != null
+            } || (root.has("data") && root.has("error") && root.isNull("error"))
+            )
+        val hasPositiveOtpFlag = candidates.any { obj ->
+            obj.optBoolean("otpSent", false) ||
+                obj.optBoolean("otp_sent", false) ||
+                obj.optBoolean("sent", false) ||
+                obj.optBoolean("emailSent", false) ||
+                obj.optBoolean("ok", false) ||
+                obj.optBoolean("success", false)
+        }
+        val msg = extractFirstString(candidates, "statusMessage", "status_message", "message", "msg").orEmpty()
+        val msgMentionsAuthOrOtp = msg.contains("otp", ignoreCase = true) ||
+            msg.contains("code", ignoreCase = true) ||
+            msg.contains("sent", ignoreCase = true) ||
+            msg.contains("email", ignoreCase = true) ||
+            msg.contains("mail", ignoreCase = true) ||
+            msg.contains("verif", ignoreCase = true) ||
+            msg.contains("confirm", ignoreCase = true) ||
+            msg.contains("password", ignoreCase = true) ||
+            msg.contains("reset", ignoreCase = true) ||
+            msg.contains("recover", ignoreCase = true) ||
+            msg.contains("account", ignoreCase = true) ||
+            msg.contains("updated", ignoreCase = true) ||
+            msg.contains("changed", ignoreCase = true)
+
+        if (requireAuthResult) {
+            return !(hasAuthSessionOrToken || hasSupabaseJsSdkResult || hasPositiveOtpFlag || msgMentionsAuthOrOtp)
+        }
+        return !(hasPositiveOtpFlag || hasAuthSessionOrToken || hasSupabaseJsSdkResult || msgMentionsAuthOrOtp)
+    }
+
+    private fun isUnhandledEdgeFailure(statusCode: Int, message: String?): Boolean {
+        if (statusCode in listOf(404, 405, 501)) return true
+        val msg = message.orEmpty()
+        if (statusCode == 401 &&
+            (msg.contains("No API key", ignoreCase = true) ||
+                msg.contains("Missing authorization", ignoreCase = true))
+        ) {
+            return true
+        }
+        if (statusCode == 400) {
+            return msg.contains("action", ignoreCase = true) ||
+                msg.contains("route", ignoreCase = true) ||
+                msg.contains("endpoint", ignoreCase = true) ||
+                msg.contains("path", ignoreCase = true) ||
+                msg.contains("method", ignoreCase = true) ||
+                msg.contains("not found", ignoreCase = true) ||
+                msg.contains("unsupported", ignoreCase = true) ||
+                msg.contains("unknown", ignoreCase = true)
+        }
+        return false
+    }
+
     private suspend fun tryEdgePost(
         paths: List<String>,
         payload: JSONObject,
-        actionName: String? = null
+        actionNames: List<String> = emptyList(),
+        includeUserBearer: Boolean = false,
+        requireAuthResult: Boolean = false
     ): EdgeAttemptOutcome {
         var lastError: String? = null
         var lastCode = 404
-        for (path in paths) {
-            val res = runCatching { executeEdgeRequest("POST", path, payload) }.getOrNull() ?: continue
+
+        suspend fun evaluateResponse(res: EdgeRawResult, label: String): EdgeAttemptOutcome? {
             if (res.isSuccessful) {
-                // Check if response JSON explicitly contains { error: "..." } or { ok: false }
-                val errInSuccessBody = runCatching {
-                    if (res.body.isBlank()) null else {
-                        val json = JSONObject(res.body)
-                        val hasError = (json.has("error") && !json.isNull("error")) ||
-                            (json.has("ok") && !json.optBoolean("ok", true)) ||
-                            (json.has("success") && !json.optBoolean("success", true))
-                        if (hasError) extractErrorMessage(res.body) else null
-                    }
-                }.getOrNull()
-                if (!errInSuccessBody.isNullOrBlank()) {
-                    return EdgeAttemptOutcome.BusinessError(errInSuccessBody, res.statusCode)
+                val errInBody = extractBodyErrorIfAny(res.body)
+                if (!errInBody.isNullOrBlank()) {
+                    return EdgeAttemptOutcome.BusinessError(errInBody, res.statusCode)
+                }
+                if (isUnhandledEdgeSuccess(res.body, requireAuthResult = requireAuthResult)) {
+                    cacheConfigIfPresent(res.body)
+                    lastCode = res.statusCode
+                    lastError = "smooth-api returned an unrelated response on $label"
+                    return null
                 }
                 return EdgeAttemptOutcome.Success(res.body)
             }
+            val errMsg = res.errorMessage ?: "HTTP ${res.statusCode}"
             lastCode = res.statusCode
-            lastError = res.errorMessage ?: "HTTP ${res.statusCode}"
-            if (res.statusCode !in listOf(404, 405, 501)) {
-                val isMissingGatewayKey = res.statusCode == 401 &&
-                    (lastError.contains("No API key", ignoreCase = true) ||
-                        lastError.contains("Missing authorization", ignoreCase = true))
-                if (!isMissingGatewayKey) {
-                    return EdgeAttemptOutcome.BusinessError(lastError, res.statusCode)
-                }
+            lastError = errMsg
+            if (!isUnhandledEdgeFailure(res.statusCode, errMsg)) {
+                return EdgeAttemptOutcome.BusinessError(errMsg, res.statusCode)
             }
+            return null
         }
-        if (!actionName.isNullOrBlank()) {
+
+        for (path in paths) {
+            val res = runCatching {
+                executeEdgeRequest("POST", path, payload, includeUserBearer = includeUserBearer)
+            }.getOrNull() ?: continue
+            evaluateResponse(res, path)?.let { return it }
+        }
+        for (actionName in actionNames) {
             val actionPayload = JSONObject(payload.toString()).apply {
                 put("action", actionName)
             }
-            val res = runCatching { executeEdgeRequest("POST", "", actionPayload) }.getOrNull()
-            if (res != null) {
-                if (res.isSuccessful) {
-                    val errInBody = runCatching {
-                        if (res.body.isBlank()) null else {
-                            val json = JSONObject(res.body)
-                            val hasError = (json.has("error") && !json.isNull("error")) ||
-                                (json.has("ok") && !json.optBoolean("ok", true)) ||
-                                (json.has("success") && !json.optBoolean("success", true))
-                            if (hasError) extractErrorMessage(res.body) else null
-                        }
-                    }.getOrNull()
-                    if (!errInBody.isNullOrBlank()) {
-                        return EdgeAttemptOutcome.BusinessError(errInBody, res.statusCode)
-                    }
-                    return EdgeAttemptOutcome.Success(res.body)
-                }
-                lastCode = res.statusCode
-                lastError = res.errorMessage ?: lastError
-                if (res.statusCode !in listOf(404, 405, 501)) {
-                    val isMissingGatewayKey = res.statusCode == 401 &&
-                        (lastError?.contains("No API key", ignoreCase = true) == true ||
-                            lastError?.contains("Missing authorization", ignoreCase = true) == true)
-                    if (!isMissingGatewayKey) {
-                        return EdgeAttemptOutcome.BusinessError(lastError ?: "Request failed", res.statusCode)
-                    }
-                }
-            }
+            val res = runCatching {
+                executeEdgeRequest("POST", "", actionPayload, includeUserBearer = includeUserBearer)
+            }.getOrNull() ?: continue
+            evaluateResponse(res, "action=$actionName")?.let { return it }
         }
         return EdgeAttemptOutcome.NotHandled(lastError, lastCode)
     }
@@ -365,6 +527,9 @@ class RealApiService(
             "supabase_url",
             "supabaseUrl",
             "SUPABASE_URL",
+            "NEXT_PUBLIC_SUPABASE_URL",
+            "VITE_SUPABASE_URL",
+            "EXPO_PUBLIC_SUPABASE_URL",
             "project_url",
             "projectUrl",
             "url"
@@ -381,29 +546,40 @@ class RealApiService(
             candidates,
             "anon_key",
             "anonKey",
+            "ANON_KEY",
             "SUPABASE_ANON_KEY",
+            "NEXT_PUBLIC_SUPABASE_ANON_KEY",
+            "VITE_SUPABASE_ANON_KEY",
             "supabase_anon_key",
             "supabaseAnonKey",
             "api_key",
             "apiKey",
             "supabase_key",
-            "supabaseKey"
-        )
+            "supabaseKey",
+            "SUPABASE_KEY",
+            "EXPO_PUBLIC_SUPABASE_KEY",
+            "anon",
+            "key"
+        )?.takeIf { it.length >= 16 }
         val publicKey = extractFirstString(
             candidates,
             "public_key",
             "publicKey",
+            "PUBLIC_KEY",
             "SUPABASE_PUBLIC_KEY",
             "supabase_public_key",
-            "supabasePublicKey"
-        )
+            "supabasePublicKey",
+            "public"
+        )?.takeIf { it.length >= 16 }
         val publishableKey = extractFirstString(
             candidates,
             "publishable_key",
             "publishableKey",
+            "PUBLISHABLE_KEY",
             "SUPABASE_PUBLISHABLE_KEY",
-            "supabase_publishable_key"
-        )
+            "supabase_publishable_key",
+            "supabasePublishableKey"
+        )?.takeIf { it.length >= 16 }
         return SupabaseConfigResponse(
             supabaseUrl = sbUrl,
             edgeFunctionUrl = edgeUrl,
@@ -462,9 +638,14 @@ class RealApiService(
             ?: !ghUsername.isNullOrBlank()
 
         val statusMessage = extractFirstString(candidates, "statusMessage", "status_message", "message", "msg")
-        val requiresOtp = root.optBoolean("requiresOtpVerification", token.isBlank()) ||
-            root.optBoolean("requires_otp", false) ||
-            token.isBlank()
+        val requiresOtp = token.isBlank() || candidates.any { obj ->
+            obj.optBoolean("requiresOtpVerification", false) ||
+                obj.optBoolean("requires_otp_verification", false) ||
+                obj.optBoolean("requires_otp", false) ||
+                obj.optBoolean("otpSent", false) ||
+                obj.optBoolean("otp_sent", false) ||
+                obj.optBoolean("emailConfirmationRequired", false)
+        }
 
         return AuthResponse(
             token = token,
@@ -528,12 +709,24 @@ class RealApiService(
     }
 
     override suspend fun fetchProjectConfig(): Result<SupabaseConfigResponse> = safeCall {
-        val getPaths = listOf("config", "", "keys", "auth/config", "supabase/config", "env", "health")
+        val getPaths = listOf(
+            "config",
+            "",
+            "keys",
+            "auth/config",
+            "supabase/config",
+            "env",
+            "health",
+            "?route=config",
+            "?action=config",
+            "?route=keys",
+            "?action=keys"
+        )
         var lastError: String? = null
         var bestConfig: SupabaseConfigResponse? = null
 
         for (path in getPaths) {
-            val res = runCatching { executeEdgeRequest("GET", path) }.getOrNull() ?: continue
+            val res = runCatching { executeEdgeRequest("GET", path, includeUserBearer = false) }.getOrNull() ?: continue
             if (!res.isSuccessful) {
                 lastError = res.errorMessage ?: "smooth-api/$path failed (${res.statusCode})"
                 continue
@@ -559,30 +752,47 @@ class RealApiService(
             }
         }
 
-        // Also check action-based config endpoint if GET paths didn't return keys
+        // Also check POST config endpoints if GET paths didn't return keys
         if (effectiveApiKey().isBlank()) {
-            val postConfig = tryEdgePost(emptyList(), JSONObject(), actionName = "config")
-            if (postConfig is EdgeAttemptOutcome.Success && postConfig.body.isNotBlank()) {
-                val parsed = runCatching { parseConfigJson(postConfig.body) }.getOrNull()
-                if (parsed != null) {
-                    bestConfig = parsed
-                    val pub = parsed.publicKey ?: parsed.publishableKey
-                    if (!parsed.supabaseUrl.isNullOrBlank()) discoveredSupabaseUrl = parsed.supabaseUrl.trimEnd('/')
-                    if (!parsed.anonKey.isNullOrBlank()) discoveredAnonKey = parsed.anonKey
-                    if (!pub.isNullOrBlank()) discoveredPublicKey = pub
-                    if (!parsed.anonKey.isNullOrBlank() || !pub.isNullOrBlank() || !parsed.supabaseUrl.isNullOrBlank()) {
-                        onConfigDiscovered(parsed.supabaseUrl, parsed.anonKey, pub)
-                    }
-                    if (!parsed.anonKey.isNullOrBlank() || !pub.isNullOrBlank()) {
-                        return@safeCall parsed
-                    }
+            val postConfigAttempts = listOf(
+                "config" to "config",
+                "keys" to "keys",
+                "auth/config" to "config",
+                "" to "config",
+                "" to "get_config",
+                "" to "keys"
+            )
+            for ((path, actionName) in postConfigAttempts) {
+                val body = JSONObject().apply { put("action", actionName) }
+                val res = runCatching {
+                    executeEdgeRequest("POST", path, body, includeUserBearer = false)
+                }.getOrNull() ?: continue
+                if (!res.isSuccessful || res.body.isBlank()) continue
+                val parsed = runCatching { parseConfigJson(res.body) }.getOrNull() ?: continue
+                bestConfig = parsed
+                val pub = parsed.publicKey ?: parsed.publishableKey
+                if (!parsed.supabaseUrl.isNullOrBlank()) discoveredSupabaseUrl = parsed.supabaseUrl.trimEnd('/')
+                if (!parsed.anonKey.isNullOrBlank()) discoveredAnonKey = parsed.anonKey
+                if (!pub.isNullOrBlank()) discoveredPublicKey = pub
+                if (!parsed.anonKey.isNullOrBlank() || !pub.isNullOrBlank() || !parsed.supabaseUrl.isNullOrBlank()) {
+                    onConfigDiscovered(parsed.supabaseUrl, parsed.anonKey, pub)
+                }
+                if (!parsed.anonKey.isNullOrBlank() || !pub.isNullOrBlank()) {
+                    return@safeCall parsed
                 }
             }
         }
 
-        bestConfig ?: throw IllegalStateException(
-            lastError ?: "smooth-api did not return Supabase project keys"
-        )
+        bestConfig ?: run {
+            val detail = when {
+                lastError?.contains("Missing authorization", ignoreCase = true) == true ||
+                    lastError?.contains("No API key", ignoreCase = true) == true ->
+                    "smooth-api rejected unauthenticated config request ($lastError). Add SUPABASE_ANON_KEY in Secrets or deploy smooth-api with --no-verify-jwt."
+                !lastError.isNullOrBlank() -> lastError
+                else -> "smooth-api did not return Supabase project keys"
+            }
+            throw IllegalStateException(detail)
+        }
     }
 
     override suspend fun register(
@@ -605,25 +815,54 @@ class RealApiService(
             }
         }
 
-        when (val edgeRes = tryEdgePost(listOf("auth/register", "auth/signup", "register", "signup"), edgePayload, "signup")) {
+        when (
+            val edgeRes = tryEdgePost(
+                paths = listOf("auth/register", "auth/signup", "register", "signup"),
+                payload = edgePayload,
+                actionNames = listOf("signup", "signUp", "sign_up", "sign-up", "register"),
+                includeUserBearer = false,
+                requireAuthResult = true
+            )
+        ) {
             is EdgeAttemptOutcome.Success -> return@safeCall parseFlexibleAuthJson(edgeRes.body, cleanEmail, cleanName)
             is EdgeAttemptOutcome.BusinessError -> throw IllegalStateException(edgeRes.message)
             is EdgeAttemptOutcome.NotHandled -> {
                 if (!hasKey) {
-                    throw IllegalStateException(edgeRes.message ?: "Could not reach smooth-api signup or fetch Supabase anon key.")
+                    throw IllegalStateException(
+                        "Cannot reach Supabase Auth: smooth-api did not return an anon/public key (${edgeRes.message ?: "HTTP ${edgeRes.code}"})."
+                    )
                 }
             }
         }
 
         val metadata = if (cleanName.isNotBlank()) mapOf("display_name" to cleanName) else null
-        val res = supabaseAuthApi().signUp(
+        val res = supabasePublicAuthApi().signUp(
             SupabaseSignUpRequest(
                 email = cleanEmail,
                 password = password,
                 data = metadata
             )
         )
-        mapSupabaseAuth(res, cleanEmail, cleanName)
+        val identities = res.user?.identities ?: res.identities
+        var existingUserResent = false
+        if (res.accessToken.isNullOrBlank() && identities != null && identities.isEmpty()) {
+            // Supabase returns empty identities when an account already exists; resend confirmation OTP explicitly
+            val resendResp = supabasePublicAuthApi().resendOtp(
+                SupabaseResendRequest(type = "signup", email = cleanEmail)
+            )
+            if (!resendResp.isSuccessful) {
+                throw IllegalStateException(parseResponseError(resendResp, "Could not send signup verification OTP"))
+            }
+            existingUserResent = true
+        }
+        val mapped = mapSupabaseAuth(res, cleanEmail, cleanName)
+        if (existingUserResent && mapped.requiresOtpVerification) {
+            mapped.copy(
+                statusMessage = "Confirmation OTP requested for $cleanEmail. If this account is already verified, tap 'Use Sign-In Email OTP' below."
+            )
+        } else {
+            mapped
+        }
     }
 
     override suspend fun login(email: String, password: String): Result<AuthResponse> = safeCall {
@@ -634,17 +873,27 @@ class RealApiService(
             put("email", cleanEmail)
             put("password", password)
         }
-        when (val edgeRes = tryEdgePost(listOf("auth/login", "auth/signin", "login", "signin"), edgePayload, "login")) {
+        when (
+            val edgeRes = tryEdgePost(
+                paths = listOf("auth/login", "auth/signin", "login", "signin"),
+                payload = edgePayload,
+                actionNames = listOf("login", "signin", "signIn", "sign_in", "sign-in"),
+                includeUserBearer = false,
+                requireAuthResult = true
+            )
+        ) {
             is EdgeAttemptOutcome.Success -> return@safeCall parseFlexibleAuthJson(edgeRes.body, cleanEmail)
             is EdgeAttemptOutcome.BusinessError -> throw IllegalStateException(edgeRes.message)
             is EdgeAttemptOutcome.NotHandled -> {
                 if (!hasKey) {
-                    throw IllegalStateException(edgeRes.message ?: "Could not reach smooth-api login or fetch Supabase anon key.")
+                    throw IllegalStateException(
+                        "Cannot sign in: smooth-api did not return an anon/public key (${edgeRes.message ?: "HTTP ${edgeRes.code}"})."
+                    )
                 }
             }
         }
 
-        val res = supabaseAuthApi().signInWithPassword(
+        val res = supabasePublicAuthApi().signInWithPassword(
             request = SupabaseSignInRequest(email = cleanEmail, password = password)
         )
         mapSupabaseAuth(res, cleanEmail)
@@ -657,22 +906,34 @@ class RealApiService(
         val edgePayload = JSONObject().apply {
             put("email", cleanEmail)
             put("create_user", true)
+            put("createUser", true)
+            put("shouldCreateUser", true)
             put("type", "email")
         }
-        when (val edgeRes = tryEdgePost(listOf("auth/otp", "auth/send-otp", "auth/signin-otp", "auth/login-otp", "otp"), edgePayload, "send_otp")) {
+        when (
+            val edgeRes = tryEdgePost(
+                paths = listOf("auth/otp", "auth/send-otp", "send-otp", "auth/signin-otp", "auth/login-otp", "otp"),
+                payload = edgePayload,
+                actionNames = listOf("send_otp", "sendOtp", "send-otp", "otp", "signin_otp", "signInOtp", "login_otp"),
+                includeUserBearer = false,
+                requireAuthResult = false
+            )
+        ) {
             is EdgeAttemptOutcome.Success -> {
-                val msg = runCatching { extractErrorMessage(edgeRes.body) }.getOrNull()
+                val msg = extractSuccessMessage(edgeRes.body)
                 return@safeCall msg ?: "6-digit sign-in OTP sent to $cleanEmail."
             }
             is EdgeAttemptOutcome.BusinessError -> throw IllegalStateException(edgeRes.message)
             is EdgeAttemptOutcome.NotHandled -> {
                 if (!hasKey) {
-                    throw IllegalStateException(edgeRes.message ?: "Could not send sign-in OTP via smooth-api.")
+                    throw IllegalStateException(
+                        "Could not send OTP: smooth-api did not return an anon/public key (${edgeRes.message ?: "HTTP ${edgeRes.code}"})."
+                    )
                 }
             }
         }
 
-        val response = supabaseAuthApi().sendOtp(
+        val response = supabasePublicAuthApi().sendOtp(
             SupabaseOtpRequest(email = cleanEmail, createUser = true)
         )
         if (!response.isSuccessful) {
@@ -689,20 +950,30 @@ class RealApiService(
             put("email", cleanEmail)
             put("type", "recovery")
         }
-        when (val edgeRes = tryEdgePost(listOf("auth/reset-password", "auth/forgot-password", "auth/recover", "reset-password"), edgePayload, "reset_password")) {
+        when (
+            val edgeRes = tryEdgePost(
+                paths = listOf("auth/reset-password", "auth/forgot-password", "forgot-password", "auth/recover", "reset-password"),
+                payload = edgePayload,
+                actionNames = listOf("reset_password", "resetPassword", "reset-password", "forgot_password", "forgotPassword", "recover"),
+                includeUserBearer = false,
+                requireAuthResult = false
+            )
+        ) {
             is EdgeAttemptOutcome.Success -> {
-                val msg = runCatching { extractErrorMessage(edgeRes.body) }.getOrNull()
+                val msg = extractSuccessMessage(edgeRes.body)
                 return@safeCall msg ?: "Password reset OTP sent to $cleanEmail."
             }
             is EdgeAttemptOutcome.BusinessError -> throw IllegalStateException(edgeRes.message)
             is EdgeAttemptOutcome.NotHandled -> {
                 if (!hasKey) {
-                    throw IllegalStateException(edgeRes.message ?: "Could not send password reset OTP via smooth-api.")
+                    throw IllegalStateException(
+                        "Could not send password reset OTP: smooth-api did not return an anon/public key (${edgeRes.message ?: "HTTP ${edgeRes.code}"})."
+                    )
                 }
             }
         }
 
-        val response = supabaseAuthApi().recoverPassword(
+        val response = supabasePublicAuthApi().recoverPassword(
             SupabaseRecoverRequest(email = cleanEmail)
         )
         if (!response.isSuccessful) {
@@ -719,20 +990,30 @@ class RealApiService(
             put("email", cleanEmail)
             put("type", mode.supabaseType)
         }
-        when (val edgeRes = tryEdgePost(listOf("auth/resend-otp", "auth/resend", "auth/otp/resend"), edgePayload, "resend_otp")) {
+        when (
+            val edgeRes = tryEdgePost(
+                paths = listOf("auth/resend-otp", "resend-otp", "auth/resend", "auth/otp/resend"),
+                payload = edgePayload,
+                actionNames = listOf("resend_otp", "resendOtp", "resend-otp", "resend"),
+                includeUserBearer = false,
+                requireAuthResult = false
+            )
+        ) {
             is EdgeAttemptOutcome.Success -> {
-                val msg = runCatching { extractErrorMessage(edgeRes.body) }.getOrNull()
+                val msg = extractSuccessMessage(edgeRes.body)
                 return@safeCall msg ?: "New OTP code sent to $cleanEmail."
             }
             is EdgeAttemptOutcome.BusinessError -> throw IllegalStateException(edgeRes.message)
             is EdgeAttemptOutcome.NotHandled -> {
                 if (!hasKey) {
-                    throw IllegalStateException(edgeRes.message ?: "Could not resend OTP via smooth-api.")
+                    throw IllegalStateException(
+                        "Could not resend OTP: smooth-api did not return an anon/public key (${edgeRes.message ?: "HTTP ${edgeRes.code}"})."
+                    )
                 }
             }
         }
 
-        val response = supabaseAuthApi().resendOtp(
+        val response = supabasePublicAuthApi().resendOtp(
             SupabaseResendRequest(type = mode.supabaseType, email = cleanEmail)
         )
         if (!response.isSuccessful) {
@@ -763,7 +1044,15 @@ class RealApiService(
                 put("password", newPassword)
             }
         }
-        when (val edgeRes = tryEdgePost(listOf("auth/verify-otp", "auth/verify", "auth/otp/verify", "verify-otp"), edgePayload, "verify_otp")) {
+        when (
+            val edgeRes = tryEdgePost(
+                paths = listOf("auth/verify-otp", "auth/verify", "auth/otp/verify", "verify-otp"),
+                payload = edgePayload,
+                actionNames = listOf("verify_otp", "verifyOtp", "verify-otp", "verify"),
+                includeUserBearer = false,
+                requireAuthResult = true
+            )
+        ) {
             is EdgeAttemptOutcome.Success -> {
                 val parsed = parseFlexibleAuthJson(edgeRes.body, cleanEmail)
                 // If recovery OTP verified via smooth-api returned a token and didn't update password yet, ensure update works if requested
@@ -782,13 +1071,27 @@ class RealApiService(
             }
         }
 
-        val verified = supabaseAuthApi().verifyOtp(
-            SupabaseVerifyOtpRequest(
-                type = mode.supabaseType,
-                email = cleanEmail,
-                token = cleanCode
+        val verified = try {
+            supabasePublicAuthApi().verifyOtp(
+                SupabaseVerifyOtpRequest(
+                    type = mode.supabaseType,
+                    email = cleanEmail,
+                    token = cleanCode
+                )
             )
-        )
+        } catch (primaryErr: HttpException) {
+            if (mode == OtpFlowMode.SIGNUP && primaryErr.code() in 400..422) {
+                supabasePublicAuthApi().verifyOtp(
+                    SupabaseVerifyOtpRequest(
+                        type = OtpFlowMode.EMAIL_SIGN_IN.supabaseType,
+                        email = cleanEmail,
+                        token = cleanCode
+                    )
+                )
+            } else {
+                throw primaryErr
+            }
+        }
         val auth = mapSupabaseAuth(verified, cleanEmail)
         if (mode == OtpFlowMode.PASSWORD_RESET && !newPassword.isNullOrBlank()) {
             val recoveryToken = auth.token
@@ -832,9 +1135,17 @@ class RealApiService(
             put("newEmail", cleanNewEmail)
             put("new_email", cleanNewEmail)
         }
-        when (val edgeRes = tryEdgePost(listOf("auth/change-email", "auth/email/change", "auth/update-email", "change-email"), edgePayload, "change_email")) {
+        when (
+            val edgeRes = tryEdgePost(
+                paths = listOf("auth/change-email", "auth/email/change", "auth/update-email", "change-email"),
+                payload = edgePayload,
+                actionNames = listOf("change_email", "changeEmail", "change-email", "update_email", "updateEmail"),
+                includeUserBearer = true,
+                requireAuthResult = false
+            )
+        ) {
             is EdgeAttemptOutcome.Success -> {
-                val msg = runCatching { extractErrorMessage(edgeRes.body) }.getOrNull()
+                val msg = extractSuccessMessage(edgeRes.body)
                 return@safeCall msg ?: "Email verification OTP sent to $cleanNewEmail."
             }
             is EdgeAttemptOutcome.BusinessError -> throw IllegalStateException(edgeRes.message)
@@ -845,7 +1156,10 @@ class RealApiService(
             }
         }
 
-        supabaseAuthApi().updateUser(SupabaseUpdateUserRequest(email = cleanNewEmail))
+        if (tokenProvider().isBlank()) {
+            throw IllegalStateException("Please sign in first before changing your email address.")
+        }
+        supabaseUserAuthApi().updateUser(SupabaseUpdateUserRequest(email = cleanNewEmail))
         "Email verification OTP sent to $cleanNewEmail."
     }
 
@@ -863,7 +1177,15 @@ class RealApiService(
             put("code", cleanCode)
             put("type", OtpFlowMode.EMAIL_CHANGE.supabaseType)
         }
-        when (val edgeRes = tryEdgePost(listOf("auth/change-email/verify", "auth/email/verify", "auth/verify-otp"), edgePayload, "verify_email_change")) {
+        when (
+            val edgeRes = tryEdgePost(
+                paths = listOf("auth/change-email/verify", "auth/email/verify", "auth/verify-otp", "verify-email-change"),
+                payload = edgePayload,
+                actionNames = listOf("verify_email_change", "verifyEmailChange", "verify-email-change", "verify_otp", "verifyOtp"),
+                includeUserBearer = true,
+                requireAuthResult = true
+            )
+        ) {
             is EdgeAttemptOutcome.Success -> {
                 val parsed = parseFlexibleAuthJson(edgeRes.body, cleanNewEmail)
                 if (parsed.token.isNotBlank()) {
@@ -885,7 +1207,7 @@ class RealApiService(
             }
         }
 
-        val res = supabaseAuthApi().verifyOtp(
+        val res = supabasePublicAuthApi().verifyOtp(
             SupabaseVerifyOtpRequest(
                 type = OtpFlowMode.EMAIL_CHANGE.supabaseType,
                 email = cleanNewEmail,
@@ -910,9 +1232,17 @@ class RealApiService(
             put("newPassword", newPassword)
             put("new_password", newPassword)
         }
-        when (val edgeRes = tryEdgePost(listOf("auth/update-password", "auth/password", "update-password"), edgePayload, "update_password")) {
+        when (
+            val edgeRes = tryEdgePost(
+                paths = listOf("auth/update-password", "auth/password", "update-password"),
+                payload = edgePayload,
+                actionNames = listOf("update_password", "updatePassword", "update-password"),
+                includeUserBearer = true,
+                requireAuthResult = false
+            )
+        ) {
             is EdgeAttemptOutcome.Success -> {
-                val msg = runCatching { extractErrorMessage(edgeRes.body) }.getOrNull()
+                val msg = extractSuccessMessage(edgeRes.body)
                 return@safeCall msg ?: "Password updated successfully."
             }
             is EdgeAttemptOutcome.BusinessError -> throw IllegalStateException(edgeRes.message)
@@ -923,13 +1253,16 @@ class RealApiService(
             }
         }
 
-        supabaseAuthApi().updateUser(SupabaseUpdateUserRequest(password = newPassword))
+        if (tokenProvider().isBlank()) {
+            throw IllegalStateException("Please sign in first before updating your password.")
+        }
+        supabaseUserAuthApi().updateUser(SupabaseUpdateUserRequest(password = newPassword))
         "Password updated successfully."
     }
 
     override suspend fun signOutRemote(): Result<Unit> = safeCall {
         if (tokenProvider().isNotBlank() && effectiveApiKey().isNotBlank()) {
-            supabaseAuthApi().logout()
+            supabaseUserAuthApi().logout()
         }
     }
 
@@ -1025,6 +1358,8 @@ class RealApiService(
                     addHeader("Accept", "application/json")
                     if (apiKey.isNotBlank()) {
                         addHeader("apikey", apiKey)
+                    }
+                    if (isJwtToken(apiKey)) {
                         addHeader("Authorization", "Bearer $apiKey")
                     }
                 }
@@ -1147,7 +1482,7 @@ class RealApiService(
         }
         val savedUser = githubUsernameProvider()
         if (tokenProvider().isNotBlank() && effectiveApiKey().isNotBlank()) {
-            val userDto = runCatching { supabaseAuthApi().getUser() }.getOrNull()
+            val userDto = runCatching { supabaseUserAuthApi().getUser() }.getOrNull()
             val ghMeta = userDto?.userMetadata?.get("user_name")?.toString()
                 ?: userDto?.userMetadata?.get("preferred_username")?.toString()
             if (!ghMeta.isNullOrBlank()) {

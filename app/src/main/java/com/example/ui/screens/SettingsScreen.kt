@@ -49,6 +49,9 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalTextToolbar
+import androidx.compose.ui.platform.TextToolbarStatus
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
@@ -296,6 +299,23 @@ fun SettingsScreen(
                             }
                         )
                     }
+
+                    if (!showChangeEmailDialog && !showChangePasswordDialog) {
+                        accountSecurityState.statusMessage?.takeIf { it.isNotBlank() }?.let { status ->
+                            Text(
+                                text = status,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = EmeraldForge
+                            )
+                        }
+                        accountSecurityState.errorMessage?.takeIf { it.isNotBlank() }?.let { err ->
+                            Text(
+                                text = err,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.error
+                            )
+                        }
+                    }
                 }
             }
 
@@ -494,8 +514,16 @@ private fun ChangeEmailOtpDialog(
     onConfirmOtp: () -> Unit,
     onDismiss: () -> Unit
 ) {
+    val focusManager = LocalFocusManager.current
+    val textToolbar = LocalTextToolbar.current
+    val cleanupAndDismiss = {
+        if (textToolbar.status == TextToolbarStatus.Shown) textToolbar.hide()
+        focusManager.clearFocus(force = true)
+        onDismiss()
+    }
+
     AlertDialog(
-        onDismissRequest = onDismiss,
+        onDismissRequest = cleanupAndDismiss,
         icon = { Icon(Icons.Filled.Email, contentDescription = null) },
         title = {
             Text(if (state.emailChangeOtpSent) "Verify New Email OTP" else "Change Email Address")
@@ -553,7 +581,11 @@ private fun ChangeEmailOtpDialog(
         },
         confirmButton = {
             Button(
-                onClick = { if (state.emailChangeOtpSent) onConfirmOtp() else onRequestOtp() },
+                onClick = {
+                    if (textToolbar.status == TextToolbarStatus.Shown) textToolbar.hide()
+                    focusManager.clearFocus(force = true)
+                    if (state.emailChangeOtpSent) onConfirmOtp() else onRequestOtp()
+                },
                 enabled = !state.isProcessing,
                 modifier = Modifier.testTag("dialog_change_email_confirm")
             ) {
@@ -561,7 +593,7 @@ private fun ChangeEmailOtpDialog(
             }
         },
         dismissButton = {
-            TextButton(onClick = onDismiss, enabled = !state.isProcessing) {
+            TextButton(onClick = cleanupAndDismiss, enabled = !state.isProcessing) {
                 Text("Cancel")
             }
         }
@@ -576,9 +608,16 @@ private fun ChangePasswordDialog(
     onDismiss: () -> Unit
 ) {
     var newPassword by remember { mutableStateOf("") }
+    val focusManager = LocalFocusManager.current
+    val textToolbar = LocalTextToolbar.current
+    val cleanupAndDismiss = {
+        if (textToolbar.status == TextToolbarStatus.Shown) textToolbar.hide()
+        focusManager.clearFocus(force = true)
+        onDismiss()
+    }
 
     AlertDialog(
-        onDismissRequest = onDismiss,
+        onDismissRequest = cleanupAndDismiss,
         icon = { Icon(Icons.Filled.Lock, contentDescription = null) },
         title = { Text("Update Password") },
         text = {
@@ -609,7 +648,11 @@ private fun ChangePasswordDialog(
         },
         confirmButton = {
             Button(
-                onClick = { onUpdatePassword(newPassword) },
+                onClick = {
+                    if (textToolbar.status == TextToolbarStatus.Shown) textToolbar.hide()
+                    focusManager.clearFocus(force = true)
+                    onUpdatePassword(newPassword)
+                },
                 enabled = !isProcessing,
                 modifier = Modifier.testTag("dialog_update_password_confirm")
             ) {
@@ -617,7 +660,7 @@ private fun ChangePasswordDialog(
             }
         },
         dismissButton = {
-            TextButton(onClick = onDismiss, enabled = !isProcessing) {
+            TextButton(onClick = cleanupAndDismiss, enabled = !isProcessing) {
                 Text("Cancel")
             }
         }

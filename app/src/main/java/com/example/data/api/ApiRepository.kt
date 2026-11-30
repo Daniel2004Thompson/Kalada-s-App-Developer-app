@@ -112,7 +112,7 @@ class ApiRepository(private val preferences: StudioPreferences) : ApiService {
     ): Result<AuthResponse> {
         val res = activeService().register(email, password, displayName)
         res.onSuccess { auth ->
-            if (auth.token.isNotBlank()) {
+            if (auth.token.isNotBlank() && !auth.requiresOtpVerification) {
                 preferences.saveSession(
                     token = auth.token,
                     refreshToken = auth.refreshToken,
@@ -128,7 +128,7 @@ class ApiRepository(private val preferences: StudioPreferences) : ApiService {
     override suspend fun login(email: String, password: String): Result<AuthResponse> {
         val res = activeService().login(email, password)
         res.onSuccess { auth ->
-            if (auth.token.isNotBlank()) {
+            if (auth.token.isNotBlank() && !auth.requiresOtpVerification) {
                 preferences.saveSession(
                     token = auth.token,
                     refreshToken = auth.refreshToken,

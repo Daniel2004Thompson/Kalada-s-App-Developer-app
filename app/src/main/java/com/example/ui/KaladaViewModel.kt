@@ -243,8 +243,8 @@ class KaladaViewModel(application: Application) : AndroidViewModel(application) 
 
     fun startPasswordResetFlow() {
         val email = _authState.value.email.trim()
-        if (!email.contains("@")) {
-            _authState.update { it.copy(errorMessage = "Enter your account email address first.") }
+        if (!email.contains("@") || !email.contains(".")) {
+            _authState.update { it.copy(errorMessage = "Enter a valid account email address first.") }
             return
         }
         viewModelScope.launch {
@@ -286,6 +286,19 @@ class KaladaViewModel(application: Application) : AndroidViewModel(application) 
         val state = _authState.value
         if (state.activeOtpFlow != null) {
             submitOtpVerification(onSuccess)
+            return
+        }
+        val cleanEmail = state.email.trim()
+        if (!cleanEmail.contains("@") || !cleanEmail.contains(".")) {
+            _authState.update { it.copy(errorMessage = "Enter a valid email address.") }
+            return
+        }
+        if (state.isRegisterMode && state.password.length < 6) {
+            _authState.update { it.copy(errorMessage = "Password must be at least 6 characters.") }
+            return
+        }
+        if (!state.isRegisterMode && !state.isOtpLoginMode && state.password.isBlank()) {
+            _authState.update { it.copy(errorMessage = "Enter your password or switch to Email OTP.") }
             return
         }
         viewModelScope.launch {
@@ -340,14 +353,46 @@ class KaladaViewModel(application: Application) : AndroidViewModel(application) 
                 else -> {
                     repository.login(state.email, state.password)
                         .onSuccess { auth ->
-                            _githubConnection.value = auth.github
-                            _authState.update { it.copy(isLoading = false) }
-                            refreshSessionData()
-                            onSuccess()
+                            if (auth.requiresOtpVerification || auth.token.isBlank()) {
+                                _authState.update {
+                                    it.copy(
+                                        isLoading = false,
+                                        activeOtpFlow = OtpFlowMode.EMAIL_SIGN_IN,
+                                        otpCode = "",
+                                        statusMessage = auth.statusMessage
+                                            ?: "Enter the 6-digit OTP sent to ${state.email.trim()}."
+                                    )
+                                }
+                            } else {
+                                _githubConnection.value = auth.github
+                                _authState.update { it.copy(isLoading = false) }
+                                refreshSessionData()
+                                onSuccess()
+                            }
                         }
                         .onFailure { err ->
-                            _authState.update {
-                                it.copy(isLoading = false, errorMessage = err.message ?: "Sign in failed")
+                            val msg = err.message ?: "Sign in failed"
+                            if (msg.contains("not confirmed", ignoreCase = true)) {
+                                repository.resendOtp(OtpFlowMode.SIGNUP, state.email)
+                                    .onSuccess { resendMsg ->
+                                        _authState.update {
+                                            it.copy(
+                                                isLoading = false,
+                                                activeOtpFlow = OtpFlowMode.SIGNUP,
+                                                otpCode = "",
+                                                statusMessage = "Account email not confirmed yet. $resendMsg"
+                                            )
+                                        }
+                                    }
+                                    .onFailure {
+                                        _authState.update {
+                                            it.copy(isLoading = false, errorMessage = msg)
+                                        }
+                                    }
+                            } else {
+                                _authState.update {
+                                    it.copy(isLoading = false, errorMessage = msg)
+                                }
                             }
                         }
                 }
@@ -427,6 +472,35 @@ class KaladaViewModel(application: Application) : AndroidViewModel(application) 
                     it.copy(isLoading = false, errorMessage = err.message ?: "Failed to resend OTP")
                 }
             }
+        }
+    }
+
+    fun switchSignupToEmailOtpSignIn() {
+        val cleanEmail = _authState.value.email.trim()
+        if (!cleanEmail.contains("@") || !cleanEmail.contains(".")) {
+            _authState.update { it.copy(errorMessage = "Enter a valid email address first.") }
+            return
+        }
+        viewModelScope.launch {
+            _authState.update { it.copy(isLoading = true, errorMessage = null) }
+            repository.requestEmailOtpSignIn(cleanEmail)
+                .onSuccess { msg ->
+                    _authState.update {
+                        it.copy(
+                            isLoading = false,
+                            isRegisterMode = false,
+                            isOtpLoginMode = true,
+                            activeOtpFlow = OtpFlowMode.EMAIL_SIGN_IN,
+                            otpCode = "",
+                            statusMessage = msg
+                        )
+                    }
+                }
+                .onFailure { err ->
+                    _authState.update {
+                        it.copy(isLoading = false, errorMessage = err.message ?: "Could not send Sign-In OTP")
+                    }
+                }
         }
     }
 

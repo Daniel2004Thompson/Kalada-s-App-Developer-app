@@ -41,6 +41,10 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.platform.LocalTextToolbar
+import androidx.compose.ui.platform.TextToolbarStatus
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -128,8 +132,19 @@ private val TOP_LEVEL_DESTINATIONS = listOf(
 @Composable
 private fun KaladaAppRoot(viewModel: KaladaViewModel) {
     val context = LocalContext.current
+    val focusManager = LocalFocusManager.current
+    val textToolbar = LocalTextToolbar.current
+    val keyboardController = LocalSoftwareKeyboardController.current
     val navController = rememberNavController()
     val snackbarHostState = remember { SnackbarHostState() }
+
+    val dismissTextControls = {
+        if (textToolbar.status == TextToolbarStatus.Shown) {
+            textToolbar.hide()
+        }
+        focusManager.clearFocus(force = true)
+        keyboardController?.hide()
+    }
 
     val settings by viewModel.settings.collectAsStateWithLifecycle()
     val githubConnection by viewModel.githubConnection.collectAsStateWithLifecycle()
@@ -144,11 +159,16 @@ private fun KaladaAppRoot(viewModel: KaladaViewModel) {
         viewModel.events.collect { event ->
             when (event) {
                 is UiEvent.ShowMessage -> snackbarHostState.showSnackbar(event.text)
-                is UiEvent.OpenCustomTab -> AndroidHelpers.openInCustomTab(context, event.url)
+                is UiEvent.OpenCustomTab -> {
+                    dismissTextControls()
+                    AndroidHelpers.openInCustomTab(context, event.url)
+                }
                 is UiEvent.NavigateToProgress -> {
+                    dismissTextControls()
                     navController.navigate(Routes.progress(event.projectId))
                 }
                 is UiEvent.NavigateToProject -> {
+                    dismissTextControls()
                     navController.navigate(Routes.projectDetail(event.projectId))
                 }
             }
@@ -157,10 +177,18 @@ private fun KaladaAppRoot(viewModel: KaladaViewModel) {
 
     val navBackStackEntry by navController.currentBackStackEntryAsState()
     val currentDestination = navBackStackEntry?.destination
+    LaunchedEffect(currentDestination?.route) {
+        if (textToolbar.status == TextToolbarStatus.Shown) {
+            textToolbar.hide()
+        }
+        focusManager.clearFocus(force = true)
+        keyboardController?.hide()
+    }
     val topLevelRoutes = TOP_LEVEL_DESTINATIONS.map { it.route } + Routes.CREDITS
     val showTopLevelNav = currentDestination?.route in topLevelRoutes
 
     val navigateTopLevel: (String) -> Unit = { route ->
+        dismissTextControls()
         navController.navigate(route) {
             popUpTo(navController.graph.findStartDestination().id) {
                 saveState = true
@@ -250,6 +278,7 @@ private fun KaladaAppRoot(viewModel: KaladaViewModel) {
                                 onStartPasswordReset = viewModel::startPasswordResetFlow,
                                 onResendOtp = viewModel::resendActiveOtp,
                                 onCancelOtpFlow = viewModel::cancelOtpFlow,
+                                onSwitchToEmailOtpSignIn = viewModel::switchSignupToEmailOtpSignIn,
                                 onSubmitAuth = {
                                     viewModel.submitAuth {
                                         navigateTopLevel(Routes.PROJECTS)

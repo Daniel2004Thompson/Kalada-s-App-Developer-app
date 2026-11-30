@@ -174,7 +174,8 @@ data class SupabaseUserDto(
     val email: String? = null,
     @Json(name = "new_email") val newEmail: String? = null,
     @Json(name = "email_confirmed_at") val emailConfirmedAt: String? = null,
-    @Json(name = "user_metadata") val userMetadata: Map<String, Any?>? = null
+    @Json(name = "user_metadata") val userMetadata: Map<String, Any?>? = null,
+    val identities: List<Map<String, Any?>>? = null
 )
 
 @JsonClass(generateAdapter = true)
@@ -185,7 +186,8 @@ data class SupabaseAuthResponse(
     val user: SupabaseUserDto? = null,
     // In some Supabase signup responses when email confirmation is required, user fields sit at root
     val id: String? = null,
-    val email: String? = null
+    val email: String? = null,
+    val identities: List<Map<String, Any?>>? = null
 )
 
 @JsonClass(generateAdapter = true)

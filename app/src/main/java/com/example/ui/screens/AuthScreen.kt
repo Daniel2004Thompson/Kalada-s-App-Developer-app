@@ -50,6 +50,8 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -58,11 +60,15 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalTextToolbar
+import androidx.compose.ui.platform.TextToolbarStatus
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.SpanStyle
@@ -110,6 +116,7 @@ fun AuthScreen(
     onStartPasswordReset: () -> Unit,
     onResendOtp: () -> Unit,
     onCancelOtpFlow: () -> Unit,
+    onSwitchToEmailOtpSignIn: () -> Unit = {},
     onSubmitAuth: () -> Unit,
     onQuickEnterDestination: (String) -> Unit,
     onConnectGitHub: () -> Unit,
@@ -119,6 +126,21 @@ fun AuthScreen(
     var showBaseUrlDialog by remember { mutableStateOf(false) }
     var passwordVisible by remember { mutableStateOf(false) }
     var resetPasswordVisible by remember { mutableStateOf(false) }
+    val focusManager = LocalFocusManager.current
+    val textToolbar = LocalTextToolbar.current
+
+    val clearTextControls = {
+        if (textToolbar.status == TextToolbarStatus.Shown) {
+            textToolbar.hide()
+        }
+        focusManager.clearFocus(force = true)
+    }
+
+    LaunchedEffect(authState.activeOtpFlow, authState.isRegisterMode, authState.isOtpLoginMode) {
+        if (textToolbar.status == TextToolbarStatus.Shown) {
+            textToolbar.hide()
+        }
+    }
 
     Box(
         modifier = modifier
@@ -273,7 +295,10 @@ fun AuthScreen(
                             label = "Sign In",
                             icon = Icons.Filled.Person,
                             selected = !authState.isRegisterMode,
-                            onClick = { onUpdateFields(null, null, null, false, null, null) },
+                            onClick = {
+                                clearTextControls()
+                                onUpdateFields(null, null, null, false, null, null)
+                            },
                             modifier = Modifier
                                 .weight(1f)
                                 .testTag("tab_sign_in")
@@ -282,7 +307,10 @@ fun AuthScreen(
                             label = "Create Account",
                             icon = Icons.Filled.PersonAdd,
                             selected = authState.isRegisterMode,
-                            onClick = { onUpdateFields(null, null, null, true, null, null) },
+                            onClick = {
+                                clearTextControls()
+                                onUpdateFields(null, null, null, true, null, null)
+                            },
                             modifier = Modifier
                                 .weight(1f)
                                 .testTag("tab_register")
@@ -377,7 +405,10 @@ fun AuthScreen(
                             },
                             trailingArrow = true,
                             isLoading = authState.isLoading,
-                            onClick = onSubmitAuth,
+                            onClick = {
+                                clearTextControls()
+                                onSubmitAuth()
+                            },
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .testTag("auth_submit_button")
@@ -400,7 +431,10 @@ fun AuthScreen(
                                 )
                             }
                             TextButton(
-                                onClick = onCancelOtpFlow,
+                                onClick = {
+                                    clearTextControls()
+                                    onCancelOtpFlow()
+                                },
                                 enabled = !authState.isLoading,
                                 modifier = Modifier.testTag("cancel_otp_button")
                             ) {
@@ -408,6 +442,23 @@ fun AuthScreen(
                                     text = "Back",
                                     style = MaterialTheme.typography.labelMedium,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                        }
+
+                        if (activeOtp == OtpFlowMode.SIGNUP) {
+                            TextButton(
+                                onClick = {
+                                    clearTextControls()
+                                    onSwitchToEmailOtpSignIn()
+                                },
+                                enabled = !authState.isLoading,
+                                modifier = Modifier.testTag("switch_signup_to_email_otp_button")
+                            ) {
+                                Text(
+                                    text = "Use Sign-In Email OTP instead",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = EmeraldForge
                                 )
                             }
                         }
@@ -472,27 +523,49 @@ fun AuthScreen(
                                 horizontalArrangement = Arrangement.SpaceBetween,
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
-                                Text(
-                                    text = if (authState.isOtpLoginMode) {
-                                        "Use Password Instead"
-                                    } else {
-                                        "Sign In with OTP Code"
+                                Surface(
+                                    onClick = {
+                                        clearTextControls()
+                                        onToggleOtpLoginMode()
                                     },
-                                    style = MaterialTheme.typography.labelMedium,
-                                    color = EmeraldForge,
-                                    modifier = Modifier
-                                        .clip(RoundedCornerShape(8.dp))
-                                        .clickable(onClick = onToggleOtpLoginMode)
-                                        .padding(horizontal = 4.dp, vertical = 4.dp)
-                                        .testTag("toggle_otp_mode_button")
-                                )
+                                    shape = RoundedCornerShape(99.dp),
+                                    color = if (authState.isOtpLoginMode) {
+                                        EmeraldForge.copy(alpha = 0.16f)
+                                    } else {
+                                        MaterialTheme.colorScheme.surfaceContainerLowest
+                                    },
+                                    border = BorderStroke(
+                                        1.dp,
+                                        if (authState.isOtpLoginMode) {
+                                            EmeraldForge.copy(alpha = 0.55f)
+                                        } else {
+                                            MaterialTheme.colorScheme.outlineVariant
+                                        }
+                                    ),
+                                    modifier = Modifier.testTag("toggle_otp_mode_button")
+                                ) {
+                                    Text(
+                                        text = if (authState.isOtpLoginMode) {
+                                            "Using Email OTP (Switch to Password)"
+                                        } else {
+                                            "Sign In with Email OTP"
+                                        },
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = EmeraldForge,
+                                        fontWeight = FontWeight.SemiBold,
+                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
+                                    )
+                                }
                                 Text(
                                     text = "Forgot Password?",
                                     style = MaterialTheme.typography.labelMedium,
                                     color = ElectricBlueBright,
                                     modifier = Modifier
                                         .clip(RoundedCornerShape(8.dp))
-                                        .clickable(onClick = onStartPasswordReset)
+                                        .clickable {
+                                            clearTextControls()
+                                            onStartPasswordReset()
+                                        }
                                         .padding(horizontal = 4.dp, vertical = 4.dp)
                                         .testTag("forgot_password_button")
                                 )
@@ -523,7 +596,10 @@ fun AuthScreen(
                             },
                             trailingArrow = true,
                             isLoading = authState.isLoading,
-                            onClick = onSubmitAuth,
+                            onClick = {
+                                clearTextControls()
+                                onSubmitAuth()
+                            },
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .testTag("auth_submit_button")
@@ -773,6 +849,17 @@ private fun StudioFieldWell(
     visualTransformation: VisualTransformation = VisualTransformation.None,
     trailingContent: (@Composable () -> Unit)? = null
 ) {
+    val textToolbar = LocalTextToolbar.current
+    var isFocused by remember { mutableStateOf(false) }
+
+    DisposableEffect(Unit) {
+        onDispose {
+            if (isFocused && textToolbar.status == TextToolbarStatus.Shown) {
+                textToolbar.hide()
+            }
+        }
+    }
+
     Surface(
         shape = RoundedCornerShape(14.dp),
         color = MaterialTheme.colorScheme.surfaceContainerLowest,
@@ -817,7 +904,9 @@ private fun StudioFieldWell(
                         cursorBrush = SolidColor(EmeraldForge),
                         keyboardOptions = KeyboardOptions(keyboardType = keyboardType),
                         visualTransformation = visualTransformation,
-                        modifier = Modifier.fillMaxWidth()
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .onFocusChanged { isFocused = it.isFocused }
                     )
                 }
                 if (trailingContent != null) {
@@ -917,9 +1006,18 @@ fun BaseUrlConfigDialog(
     onSave: (String) -> Unit
 ) {
     var urlInput by remember(currentUrl) { mutableStateOf(currentUrl) }
+    val focusManager = LocalFocusManager.current
+    val textToolbar = LocalTextToolbar.current
+    val cleanup = {
+        if (textToolbar.status == TextToolbarStatus.Shown) textToolbar.hide()
+        focusManager.clearFocus(force = true)
+    }
 
     AlertDialog(
-        onDismissRequest = onDismiss,
+        onDismissRequest = {
+            cleanup()
+            onDismiss()
+        },
         icon = { Icon(Icons.Filled.Cloud, contentDescription = null) },
         title = { Text("Configure Backend BASE_URL") },
         text = {
@@ -947,14 +1045,20 @@ fun BaseUrlConfigDialog(
         },
         confirmButton = {
             Button(
-                onClick = { onSave(urlInput) },
+                onClick = {
+                    cleanup()
+                    onSave(urlInput)
+                },
                 modifier = Modifier.testTag("dialog_base_url_save")
             ) {
                 Text("Apply")
             }
         },
         dismissButton = {
-            TextButton(onClick = onDismiss) {
+            TextButton(onClick = {
+                cleanup()
+                onDismiss()
+            }) {
                 Text("Cancel")
             }
         }
